@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>03-02 顏色追蹤</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet" />
+    <style>body { font-family: Inter, sans-serif; }</style>
+  </head>
+  <body class="min-h-screen bg-slate-950 p-6 text-slate-100">
+    <a class="text-cyan-400 hover:text-lime-400" href="index.html">← 返回課程表</a>
+    <div class="mx-auto mt-6 max-w-4xl">
+      <h1 class="mb-4 text-xl font-semibold">練習 03-02｜ROI 顏色追蹤</h1>
+      <p class="mb-2 text-sm text-slate-400">
+        以顏色控制音樂：<strong class="text-slate-200">切換色</strong>每出現一次切換播放／暫停，<strong class="text-slate-200">音量色</strong>依垂直位置控制音量（顏色可自行取色設定）。
+      </p>
+      <div class="mb-4 flex flex-wrap gap-2">
+        <button id="start" class="rounded-xl border border-cyan-400/50 bg-cyan-500/10 px-4 py-2 text-sm text-cyan-200">
+          開啟攝影機
+        </button>
+        <button id="toggleSettings" class="rounded-xl border border-violet-400/50 bg-violet-500/10 px-4 py-2 text-sm text-violet-200">
+          設定模式：關
+        </button>
+      </div>
+      <div id="settingsPanel" class="mb-4 hidden rounded-lg border border-slate-700 bg-slate-900/80 p-3 text-sm">
+        <p class="mb-3 text-slate-300">可修改兩個目標色（切換色、音量色）</p>
+        <div class="mb-3 flex flex-wrap items-center gap-2">
+          <span class="text-slate-300">滴管目標：</span>
+          <button id="pickToggle" type="button" class="rounded-lg border border-sky-400/50 bg-sky-500/10 px-3 py-1 text-xs text-sky-200">
+            切換色
+          </button>
+          <button id="pickVolume" type="button" class="rounded-lg border border-slate-600 bg-slate-800/50 px-3 py-1 text-xs text-slate-200">
+            音量色
+          </button>
+          <span id="pickerHint" class="text-xs text-cyan-300">設定模式下，點擊畫面可取色</span>
+        </div>
+        <div class="grid gap-3 md:grid-cols-2">
+          <div class="rounded-lg border border-sky-400/30 bg-sky-950/20 p-3">
+            <p class="mb-2 text-sky-200">目標色 1｜切換色（出現一次切換播放／暫停）</p>
+            <div class="grid grid-cols-3 gap-2">
+              <input id="playR" type="number" min="0" max="255" class="rounded border border-slate-600 bg-slate-950 p-2 text-slate-100" />
+              <input id="playG" type="number" min="0" max="255" class="rounded border border-slate-600 bg-slate-950 p-2 text-slate-100" />
+              <input id="playB" type="number" min="0" max="255" class="rounded border border-slate-600 bg-slate-950 p-2 text-slate-100" />
+            </div>
+          </div>
+          <div class="rounded-lg border border-amber-400/30 bg-amber-950/20 p-3">
+            <p class="mb-2 text-amber-200">目標色 2｜音量色（垂直位置控制音量）</p>
+            <div class="grid grid-cols-3 gap-2">
+              <input id="pauseR" type="number" min="0" max="255" class="rounded border border-slate-600 bg-slate-950 p-2 text-slate-100" />
+              <input id="pauseG" type="number" min="0" max="255" class="rounded border border-slate-600 bg-slate-950 p-2 text-slate-100" />
+              <input id="pauseB" type="number" min="0" max="255" class="rounded border border-slate-600 bg-slate-950 p-2 text-slate-100" />
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="relative inline-block">
+        <video id="video" class="hidden" playsinline muted></video>
+        <canvas id="canvas" class="max-h-[70vh] rounded-lg border border-cyan-500/30 bg-black"></canvas>
+      </div>
+      <p id="status" class="mt-4 rounded-lg border border-slate-700 bg-slate-900/80 p-3 text-sm text-slate-300">
+        狀態：待機中
+      </p>
+    </div>
+    <script>
+      const LABEL_TOGGLE = "切換色";
+      const LABEL_VOLUME = "音量色";
+      const PLAY_DEFAULT = { r: 255, g: 26, b: 35 };
+      const PAUSE_DEFAULT = { r: 0, g: 146, b: 78 };
+      const MATCH_THRESHOLD = 45;
+      const MIN_MATCH_PIXELS = 160;
+      const SAMPLE_STEP = 4;
+      const ACTION_COOLDOWN_MS = 1200;
+      const video = document.getElementById("video");
+      const canvas = document.getElementById("canvas");
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      const statusEl = document.getElementById("status");
+      const startBtn = document.getElementById("start");
+      const toggleSettingsBtn = document.getElementById("toggleSettings");
+      const settingsPanel = document.getElementById("settingsPanel");
+      const pickToggleBtn = document.getElementById("pickToggle");
+      const pickVolumeBtn = document.getElementById("pickVolume");
+      const pickerHint = document.getElementById("pickerHint");
+      const colorInputs = {
+        playR: document.getElementById("playR"),
+        playG: document.getElementById("playG"),
+        playB: document.getElementById("playB"),
+        pauseR: document.getElementById("pauseR"),
+        pauseG: document.getElementById("pauseG"),
+        pauseB: document.getElementById("pauseB")
+      };
+      const music = new Audio("music.mp3");
+      music.loop = true;
+      music.volume = 0.5;
+      let settingsMode = false;
+      let started = false;
+      let toggleColor = { ...PLAY_DEFAULT };
+      let volumeColor = { ...PAUSE_DEFAULT };
+      let togglePresentPrev = false;
+      let lastActionAt = 0;
+      let pickerTarget = "toggle";
+
+      function euclidean(a, b) {
+        return Math.sqrt(
+          (a.r - b.r) ** 2 + (a.g - b.g) ** 2 + (a.b - b.b) ** 2
+        );
+      }
+
+      function clamp(v, min, max) {
+        return Math.max(min, Math.min(max, v));
+      }
+
+      function readColorInputs() {
+        toggleColor = {
+          r: clamp(Number(colorInputs.playR.value) || 0, 0, 255),
+          g: clamp(Number(colorInputs.playG.value) || 0, 0, 255),
+          b: clamp(Number(colorInputs.playB.value) || 0, 0, 255)
+        };
+        volumeColor = {
+          r: clamp(Number(colorInputs.pauseR.value) || 0, 0, 255),
+          g: clamp(Number(colorInputs.pauseG.value) || 0, 0, 255),
+          b: clamp(Number(colorInputs.pauseB.value) || 0, 0, 255)
+        };
+      }
+
+      function fillColorInputs() {
+        colorInputs.playR.value = toggleColor.r;
+        colorInputs.playG.value = toggleColor.g;
+        colorInputs.playB.value = toggleColor.b;
+        colorInputs.pauseR.value = volumeColor.r;
+        colorInputs.pauseG.value = volumeColor.g;
+        colorInputs.pauseB.value = volumeColor.b;
+      }
+
+      function updatePickerUI() {
+        if (pickerTarget === "toggle") {
+          pickToggleBtn.className = "rounded-lg border border-sky-400/50 bg-sky-500/10 px-3 py-1 text-xs text-sky-200";
+          pickVolumeBtn.className = "rounded-lg border border-slate-600 bg-slate-800/50 px-3 py-1 text-xs text-slate-200";
+          pickerHint.textContent = "目前滴管設定：" + LABEL_TOGGLE + "（點畫面取色）";
+        } else {
+          pickToggleBtn.className = "rounded-lg border border-slate-600 bg-slate-800/50 px-3 py-1 text-xs text-slate-200";
+          pickVolumeBtn.className = "rounded-lg border border-amber-400/50 bg-amber-500/10 px-3 py-1 text-xs text-amber-200";
+          pickerHint.textContent = "目前滴管設定：" + LABEL_VOLUME + "（點畫面取色）";
+        }
+      }
+
+      function detectColor(target) {
+        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const d = img.data;
+        let count = 0;
+        let sx = 0, sy = 0;
+        let minX = canvas.width, minY = canvas.height, maxX = 0, maxY = 0;
+        for (let y = 0; y < canvas.height; y += SAMPLE_STEP) {
+          for (let x = 0; x < canvas.width; x += SAMPLE_STEP) {
+            const idx = (y * canvas.width + x) * 4;
+            const c = { r: d[idx], g: d[idx + 1], b: d[idx + 2] };
+            if (euclidean(c, target) < MATCH_THRESHOLD) {
+              count++;
+              sx += x;
+              sy += y;
+              minX = Math.min(minX, x);
+              minY = Math.min(minY, y);
+              maxX = Math.max(maxX, x);
+              maxY = Math.max(maxY, y);
+            }
+          }
+        }
+        if (count < MIN_MATCH_PIXELS) return null;
+        return {
+          cx: sx / count,
+          cy: sy / count,
+          minX,
+          minY,
+          maxX,
+          maxY,
+          count
+        };
+      }
+
+      function drawBox(result, color) {
+        if (!result) return;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 3;
+        ctx.strokeRect(result.minX, result.minY, result.maxX - result.minX, result.maxY - result.minY);
+      }
+
+      function loop() {
+        if (video.videoWidth) {
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          const toggleHit = detectColor(toggleColor);
+          const volumeHit = detectColor(volumeColor);
+          const now = Date.now();
+
+          if (toggleHit && !togglePresentPrev && now - lastActionAt > ACTION_COOLDOWN_MS) {
+            if (music.paused) {
+              music.play().catch(() => {});
+            } else {
+              music.pause();
+            }
+            lastActionAt = now;
+          }
+          if (volumeHit) {
+            const v = clamp(1 - volumeHit.cy / canvas.height, 0, 1);
+            music.volume = v;
+          }
+
+          drawBox(toggleHit, "rgba(56, 189, 248, 0.95)");
+          drawBox(volumeHit, "rgba(251, 191, 36, 0.95)");
+
+          const musicState = music.paused ? "暫停中" : "播放中";
+          const volumePercent = Math.round(music.volume * 100);
+          statusEl.className = "mt-4 rounded-lg border border-slate-700 bg-slate-900/80 p-3 text-sm text-slate-300";
+          statusEl.textContent =
+            "音樂狀態：" + musicState +
+            "｜音量：" + volumePercent + "%" +
+            "｜" + LABEL_TOGGLE + "偵測：" + (toggleHit ? "有" : "無") +
+            "｜" + LABEL_VOLUME + "偵測：" + (volumeHit ? "有" : "無") +
+            "｜" + LABEL_TOGGLE + " RGB：(" + toggleColor.r + ", " + toggleColor.g + ", " + toggleColor.b + ")" +
+            "｜" + LABEL_VOLUME + " RGB：(" + volumeColor.r + ", " + volumeColor.g + ", " + volumeColor.b + ")";
+
+          togglePresentPrev = Boolean(toggleHit);
+        }
+        requestAnimationFrame(loop);
+      }
+
+      fillColorInputs();
+      updatePickerUI();
+      Object.values(colorInputs).forEach((input) => {
+        input.addEventListener("input", () => {
+          if (settingsMode) readColorInputs();
+        });
+      });
+      pickToggleBtn.addEventListener("click", () => {
+        pickerTarget = "toggle";
+        updatePickerUI();
+      });
+      pickVolumeBtn.addEventListener("click", () => {
+        pickerTarget = "volume";
+        updatePickerUI();
+      });
+
+      canvas.addEventListener("click", (event) => {
+        if (!settingsMode || !started || !video.videoWidth) return;
+        const rect = canvas.getBoundingClientRect();
+        const x = clamp(Math.floor((event.clientX - rect.left) * (canvas.width / rect.width)), 0, canvas.width - 1);
+        const y = clamp(Math.floor((event.clientY - rect.top) * (canvas.height / rect.height)), 0, canvas.height - 1);
+        const pixel = ctx.getImageData(x, y, 1, 1).data;
+        const picked = { r: pixel[0], g: pixel[1], b: pixel[2] };
+
+        if (pickerTarget === "toggle") {
+          toggleColor = picked;
+        } else {
+          volumeColor = picked;
+        }
+        fillColorInputs();
+        statusEl.textContent =
+          "滴管取色成功｜" +
+          (pickerTarget === "toggle" ? LABEL_TOGGLE : LABEL_VOLUME) +
+          " RGB：(" + picked.r + ", " + picked.g + ", " + picked.b + ")";
+      });
+
+      toggleSettingsBtn.addEventListener("click", () => {
+        settingsMode = !settingsMode;
+        settingsPanel.classList.toggle("hidden", !settingsMode);
+        toggleSettingsBtn.textContent = "設定模式：" + (settingsMode ? "開" : "關");
+        if (settingsMode) readColorInputs();
+      });
+
+      startBtn.addEventListener("click", async () => {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+        video.srcObject = stream;
+        await video.play();
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        readColorInputs();
+        togglePresentPrev = false;
+        if (!started) {
+          started = true;
+          loop();
+        }
+      });
+    </script>
+  </body>
+</html>
